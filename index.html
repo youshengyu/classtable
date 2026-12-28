@@ -193,6 +193,15 @@
       { name: "黃聖翔", grade: "12" }
     ];
 
+    // 常見 OCR 易混字正規化對照
+    const OCR_CONFUSABLES = {
+      "妤": "好", "籽": "好", "仔": "好",
+      "暄": "萱", "瑄": "萱",
+      "昇": "升", "陞": "升",
+      "翔": "羽", "暉": "輝",
+      "同": "周", "凋": "周"
+    };
+
     let studentRoster = [];
     let processedItems = [];
     let tesseractWorker = null;
@@ -283,21 +292,26 @@
       document.getElementById("statusBar").classList.add("hidden");
     }
 
-    // 裁切並放大圖片右上角姓名區
+    // 裁切並放大圖片右上角姓名區（灰階 + 高對比強化）
     function createCroppedCanvas(img, cropTopRight) {
       const canvas = document.createElement("canvas");
       const ctx = canvas.getContext("2d");
+
       if (cropTopRight) {
-        const sx = img.width * 0.55;
-        const sy = img.height * 0.08;
-        const sw = img.width * 0.45;
-        const sh = img.height * 0.22;
-        const scale = 2.0;
-        canvas.width = sw * scale;
-        canvas.height = sh * scale;
+        const sx = img.width * 0.70;
+        const sy = img.height * 0.10;
+        const sw = img.width * 0.30;
+        const sh = img.height * 0.18;
+        const scale = 3.0;
+
+        canvas.width = Math.max(1, Math.round(sw * scale));
+        canvas.height = Math.max(1, Math.round(sh * scale));
+
         ctx.fillStyle = "#FFFFFF";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.filter = "grayscale(100%) contrast(180%)";
         ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+        ctx.filter = "none";
       } else {
         canvas.width = img.width;
         canvas.height = img.height;
@@ -306,23 +320,61 @@
       return canvas;
     }
 
-    // 依據 OCR 文字比對學生名單
-    function matchStudent(text) {
-      const clean = text.replace(/\s+/g, "");
-      for (const s of studentRoster) {
-        if (clean.includes(s.name)) {
-          return s;
-        }
+    function normalizeText(str) {
+      return str
+        .replace(/\s+/g, "")
+        .replace(/學生[:：]?/g, "")
+        .split("")
+        .map(ch => OCR_CONFUSABLES[ch] || ch)
+        .join("");
+    }
+
+    function charOverlapScore(a, b) {
+      const setB = new Set(b.split(""));
+      let hit = 0;
+      for (const ch of a) {
+        if (setB.has(ch)) hit++;
       }
+      return hit / Math.max(a.length, 1);
+    }
+
+    // 依據 OCR 文字比對學生名單（精準 -> 易混字 -> 後兩字 -> 相似度容錯）
+    function matchStudent(text) {
+      const rawClean = text.replace(/\s+/g, "");
+      const normText = normalizeText(text);
+
+      for (const s of studentRoster) {
+        if (rawClean.includes(s.name)) return s;
+      }
+
+      for (const s of studentRoster) {
+        if (normText.includes(normalizeText(s.name))) return s;
+      }
+
       for (const s of studentRoster) {
         if (s.name.length >= 3) {
-          const givenName = s.name.slice(1);
-          if (clean.includes(givenName)) {
+          const given = s.name.slice(1);
+          if (rawClean.includes(given) || normText.includes(normalizeText(given))) {
             return s;
           }
         }
       }
-      return null;
+
+      const matchTag = text.match(/學生[:：]\s*([^\n\r]{2,4})/);
+      const candidate = matchTag ? normalizeText(matchTag[1]) : normText;
+      let best = null;
+      let bestScore = 0;
+
+      for (const s of studentRoster) {
+        const normName = normalizeText(s.name);
+        const score = charOverlapScore(normName, candidate);
+        if (score > bestScore) {
+          bestScore = score;
+          best = s;
+        }
+      }
+
+      return bestScore >= 0.67 ? best : null;
     }
 
     // 產生新檔名
@@ -370,7 +422,7 @@
         if (!matched) {
           const fullCanvas = createCroppedCanvas(img, false);
           const { data: { text } } = await worker.recognize(fullCanvas);
-          ocrText = text;
+          ocrText = text || ocrText;
           matched = matchStudent(text);
         }
 
@@ -382,7 +434,7 @@
           originalName: file.name,
           matchedStudent: matched,
           newFilename: formatFilename(matched, ext, file.name),
-          ocrPreview: ocrText.trim().slice(0, 60)
+          ocrPreview: ocrText.replace(/\s+/g, " ").trim().slice(0, 60)
         };
 
         processedItems.unshift(item);
