@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>學生課表自動更名工具</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Tesseract.js (瀏覽器端 OCR) -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <!-- JSZip (打包下載 ZIP) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <!-- FileSaver.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft JhengHei", sans-serif; }
+    .drop-zone-active { border-color: #2563eb; background-color: #eff6ff; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+
+  <!-- 頂部導覽列 -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">
+          表
+        </div>
+        <div>
+          <h1 class="text-lg font-bold leading-tight text-slate-900">學生課表自動更名工具</h1>
+          <p class="text-xs text-slate-500">自動辨識課表右上角「學生：姓名」並依年級重新命名</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button onclick="openRosterModal()" class="px-3 py-1.5 text-sm font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition">
+          管理學生名單 (<span id="rosterCount">0</span>)
+        </button>
+        <button id="downloadAllBtn" onclick="downloadAllAsZip()" disabled class="px-3.5 py-1.5 text-sm font-medium bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-lg shadow-sm transition">
+          一鍵打包下載 (.zip)
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 py-6 space-y-5">
+
+    <!-- 設定列與上傳區 -->
+    <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-3">
+        <div class="flex flex-wrap items-center gap-4 text-sm">
+          <label class="flex items-center gap-2 font-medium text-slate-700">
+            命名格式：
+            <select id="namingFormat" onchange="refreshAllFilenames()" class="border border-slate-300 rounded-md px-2.5 py-1 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="grade_short" selected>年級 + 名字 (例：5以翔)</option>
+              <option value="grade_underscore_short">年級_名字 (例：5_以翔)</option>
+              <option value="grade_full">年級 + 全名 (例：5曾以翔)</option>
+              <option value="grade_underscore_full">年級_全名 (例：5_曾以翔)</option>
+            </select>
+          </label>
+
+          <label class="flex items-center gap-2 cursor-pointer text-slate-700">
+            <input type="checkbox" id="fastCropMode" checked class="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500">
+            <span>高速模式（優先裁切掃描右上角姓名區）</span>
+          </label>
+        </div>
+
+        <button onclick="clearAllResults()" class="text-xs text-slate-500 hover:text-red-600 transition">
+          清空所有紀錄
+        </button>
+      </div>
+
+      <!-- 拖曳上傳區 -->
+      <div id="dropZone" onclick="document.getElementById('fileInput').click()" class="border-2 border-dashed border-slate-300 rounded-xl p-8 text-center cursor-pointer hover:border-blue-400 hover:bg-slate-50 transition">
+        <input type="file" id="fileInput" accept="image/*" multiple class="hidden" onchange="handleFiles(this.files)" />
+        <div class="text-blue-600 mb-2">
+          <svg class="w-10 h-10 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+          </svg>
+        </div>
+        <p class="text-sm font-medium text-slate-700">點擊此處選擇課表截圖，或直接將多張圖片拖曳到這裡</p>
+        <p class="text-xs text-slate-400 mt-1">支援 PNG / JPG / WEBP，圖片皆在瀏覽器本地處理，不會上傳至伺服器</p>
+      </div>
+    </div>
+
+    <!-- 狀態提示 -->
+    <div id="statusBar" class="hidden bg-blue-50 border border-blue-200 text-blue-800 px-4 py-2.5 rounded-lg text-sm flex items-center justify-between">
+      <span id="statusText">正在載入 OCR 繁體中文辨識引擎...</span>
+      <span id="progressText" class="font-mono text-xs font-semibold"></span>
+    </div>
+
+    <!-- 結果卡片網格 -->
+    <div id="resultsGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+
+  </main>
+
+  <!-- 學生名單管理 Modal -->
+  <div id="rosterModal" class="hidden fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl max-w-lg w-full max-h-[85vh] flex flex-col shadow-xl">
+      <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+        <h2 class="text-base font-bold text-slate-900">管理學生名單與年級</h2>
+        <button onclick="closeRosterModal()" class="text-slate-400 hover:text-slate-700 text-xl leading-none">&times;</button>
+      </div>
+
+      <div class="p-4 border-b border-slate-100 bg-slate-50 flex flex-wrap gap-2">
+        <input type="text" id="newStudentName" placeholder="輸入學生全名" class="flex-1 min-w-[120px] border border-slate-300 rounded-md px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <input type="number" id="newStudentGrade" placeholder="年級" min="1" max="12" class="w-20 border border-slate-300 rounded-md px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <button onclick="addStudent()" class="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-md transition">
+          新增
+        </button>
+      </div>
+
+      <div class="px-4 pt-3">
+        <input type="text" id="rosterSearch" oninput="renderRosterList()" placeholder="搜尋學生姓名或年級..." class="w-full border border-slate-200 rounded-md px-3 py-1.5 text-sm bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+      </div>
+
+      <div id="rosterList" class="p-4 overflow-y-auto flex-1 divide-y divide-slate-100 text-sm"></div>
+
+      <div class="px-5 py-3 border-t border-slate-200 flex items-center justify-between bg-slate-50 rounded-b-xl">
+        <button onclick="resetDefaultRoster()" class="text-xs text-slate-500 hover:text-red-600">
+          還原預設名單
+        </button>
+        <button onclick="closeRosterModal()" class="px-4 py-1.5 bg-slate-800 hover:bg-slate-900 text-white text-sm rounded-md">
+          完成
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // 預設學生名單（依據提供的截圖整理）
+    const DEFAULT_ROSTER = [
+      { name: "林紹勤", grade: "3" },
+      { name: "陳冠儒", grade: "4" },
+      { name: "曾以翔", grade: "5" },
+      { name: "王躍睿", grade: "6" },
+      { name: "何星成", grade: "6" },
+      { name: "潘延逸", grade: "6" },
+      { name: "潘均烜", grade: "6" },
+      { name: "吳禹彤", grade: "7" },
+      { name: "蘇妤芸", grade: "7" },
+      { name: "江芮靚", grade: "7" },
+      { name: "謝昀希", grade: "8" },
+      { name: "張芸瑄", grade: "8" },
+      { name: "許睿恩", grade: "8" },
+      { name: "黃唯倫", grade: "8" },
+      { name: "王相凌", grade: "8" },
+      { name: "蔡欣育", grade: "8" },
+      { name: "林沛琦", grade: "8" },
+      { name: "李侑恩", grade: "8" },
+      { name: "莊善翔", grade: "8" },
+      { name: "黃乙恩", grade: "8" },
+      { name: "林日鴻", grade: "8" },
+      { name: "吳昕澄", grade: "8" },
+      { name: "羅渝晴", grade: "9" },
+      { name: "畢芮瑜", grade: "9" },
+      { name: "周品妤", grade: "9" },
+      { name: "黃品維", grade: "9" },
+      { name: "盧劭緯", grade: "9" },
+      { name: "傅昱璇", grade: "9" },
+      { name: "廖政諺", grade: "9" },
+      { name: "林郁璇", grade: "9" },
+      { name: "許智惟", grade: "9" },
+      { name: "陳品妤", grade: "9" },
+      { name: "何采婕", grade: "9" },
+      { name: "蘇妤珊", grade: "10" },
+      { name: "蘇聖智", grade: "10" },
+      { name: "林暉恩", grade: "10" },
+      { name: "蔡明逸", grade: "10" },
+      { name: "邱揚恩", grade: "10" },
+      { name: "蘇詩涵", grade: "10" },
+      { name: "陳妍敏", grade: "11" },
+      { name: "謝淳亦", grade: "11" },
+      { name: "楊舒淇", grade: "11" },
+      { name: "蔡勛丞", grade: "11" },
+      { name: "王子瑞", grade: "11" },
+      { name: "曾柏翔", grade: "11" },
+      { name: "謝采芙", grade: "11" },
+      { name: "林詳恩", grade: "11" },
+      { name: "李沛靖", grade: "11" },
+      { name: "蔡明勳", grade: "11" },
+      { name: "王薇媞", grade: "12" },
+      { name: "林怡均", grade: "12" },
+      { name: "李香澐", grade: "12" },
+      { name: "張策", grade: "12" },
+      { name: "蔡造鴻", grade: "12" },
+      { name: "張培意", grade: "12" },
+      { name: "蔡紹威", grade: "12" },
+      { name: "畢雅涵", grade: "12" },
+      { name: "莊念恩", grade: "12" },
+      { name: "黃聖翔", grade: "12" }
+    ];
+
+    let studentRoster = [];
+    let processedItems = [];
+    let tesseractWorker = null;
+
+    // 初始化名單
+    function loadRoster() {
+      const saved = localStorage.getItem("schedule_renamer_roster");
+      if (saved) {
+        try { studentRoster = JSON.parse(saved); } catch { studentRoster = [...DEFAULT_ROSTER]; }
+      } else {
+        studentRoster = [...DEFAULT_ROSTER];
+      }
+      document.getElementById("rosterCount").textContent = studentRoster.length;
+    }
+
+    function saveRoster() {
+      localStorage.setItem("schedule_renamer_roster", JSON.stringify(studentRoster));
+      document.getElementById("rosterCount").textContent = studentRoster.length;
+    }
+
+    // 拖曳上傳事件
+    const dropZone = document.getElementById("dropZone");
+    ["dragenter", "dragover"].forEach(evt => {
+      dropZone.addEventListener(evt, e => { e.preventDefault(); dropZone.classList.add("drop-zone-active"); });
+    });
+    ["dragleave", "drop"].forEach(evt => {
+      dropZone.addEventListener(evt, e => { e.preventDefault(); dropZone.classList.remove("drop-zone-active"); });
+    });
+    dropZone.addEventListener("drop", e => handleFiles(e.dataTransfer.files));
+
+    // 初始化 Tesseract Worker
+    async function getWorker() {
+      if (!tesseractWorker) {
+        showStatus("正在首次載入繁體中文 OCR 模型（約需數秒，之後會快很多）...", "載入中");
+        tesseractWorker = await Tesseract.createWorker("chi_tra");
+      }
+      return tesseractWorker;
+    }
+
+    function showStatus(text, progress = "") {
+      const bar = document.getElementById("statusBar");
+      bar.classList.remove("hidden");
+      document.getElementById("statusText").textContent = text;
+      document.getElementById("progressText").textContent = progress;
+    }
+
+    function hideStatus() {
+      document.getElementById("statusBar").classList.add("hidden");
+    }
+
+    // 裁切並放大圖片右上角姓名區
+    function createCroppedCanvas(img, cropTopRight) {
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      if (cropTopRight) {
+        const sx = img.width * 0.55;
+        const sy = img.height * 0.08;
+        const sw = img.width * 0.45;
+        const sh = img.height * 0.22;
+        const scale = 2.0;
+        canvas.width = sw * scale;
+        canvas.height = sh * scale;
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+      } else {
+        canvas.width = img.width;
+        canvas.height = img.height;
+        ctx.drawImage(img, 0, 0);
+      }
+      return canvas;
+    }
+
+    // 依據 OCR 文字比對學生名單
+    function matchStudent(text) {
+      const clean = text.replace(/\s+/g, "");
+      for (const s of studentRoster) {
+        if (clean.includes(s.name)) {
+          return s;
+        }
+      }
+      // 容錯：若只辨識出名字後兩字（針對三字姓名）
+      for (const s of studentRoster) {
+        if (s.name.length >= 3) {
+          const givenName = s.name.slice(1);
+          if (clean.includes(givenName)) {
+            return s;
+          }
+        }
+      }
+      return null;
+    }
+
+    // 產生新檔名
+    function formatFilename(student, ext, originalName) {
+      if (!student) return originalName;
+      const mode = document.getElementById("namingFormat").value;
+      const shortName = student.name.length >= 3 ? student.name.slice(1) : student.name.slice(-1);
+      let base = "";
+      switch (mode) {
+        case "grade_short": base = `${student.grade}${shortName}`; break;
+        case "grade_underscore_short": base = `${student.grade}_${shortName}`; break;
+        case "grade_full": base = `${student.grade}${student.name}`; break;
+        case "grade_underscore_full": base = `${student.grade}_${student.name}`; break;
+        default: base = `${student.grade}${shortName}`;
+      }
+      return `${base}.${ext}`;
+    }
+
+    // 處理上傳檔案
+    async function handleFiles(fileList) {
+      const files = Array.from(fileList).filter(f => f.type.startsWith("image/"));
+      if (!files.length) return;
+
+      const worker = await getWorker();
+      const fastMode = document.getElementById("fastCropMode").checked;
+
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        showStatus(`正在辨識 (${i + 1}/${files.length})：${file.name}`, `${Math.round(((i) / files.length) * 100)}%`);
+
+        const dataUrl = await readFileAsDataURL(file);
+        const img = await loadImage(dataUrl);
+        const ext = file.name.split(".").pop().toLowerCase() || "png";
+
+        let matched = null;
+        let ocrText = "";
+
+        if (fastMode) {
+          const cropCanvas = createCroppedCanvas(img, true);
+          const { data: { text } } = await worker.recognize(cropCanvas);
+          ocrText = text;
+          matched = matchStudent(text);
+        }
+
+        // 若高速模式未找到，自動全圖掃描
+        if (!matched) {
+          const fullCanvas = createCroppedCanvas(img, false);
+          const { data: { text } } = await worker.recognize(fullCanvas);
+          ocrText = text;
+          matched = matchStudent(text);
+        }
+
+        const item = {
+          id: Date.now() + "_" + i + "_" + Math.random().toString(36).slice(2, 6),
+          file,
+          dataUrl,
+          ext,
+          originalName: file.name,
+          matchedStudent: matched,
+          newFilename: formatFilename(matched, ext, file.name),
+          ocrPreview: ocrText.trim().slice(0, 60)
+        };
+
+        processedItems.unshift(item);
+        renderResults();
+      }
+
+      showStatus(`辨識完成！共處理 ${files.length} 張課表截圖。`, "100%");
+      setTimeout(hideStatus, 3000);
+      document.getElementById("fileInput").value = "";
+    }
+
+    function readFileAsDataURL(file) {
+      return new Promise(resolve => {
+        const reader = new FileReader();
+        reader.onload = e => resolve(e.target.result);
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function loadImage(src) {
+      return new Promise(resolve => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.src = src;
+      });
+    }
+
+    // 切換命名格式時全部更新
+    function refreshAllFilenames() {
+      processedItems.forEach(item => {
+        if (item.matchedStudent) {
+          item.newFilename = formatFilename(item.matchedStudent, item.ext, item.originalName);
+        }
+      });
+      renderResults();
+    }
+
+    function updateItemFilename(id, val) {
+      const item = processedItems.find(x => x.id === id);
+      if (item) item.newFilename = val;
+    }
+
+    function removeItem(id) {
+      processedItems = processedItems.filter(x => x.id !== id);
+      renderResults();
+    }
+
+    function clearAllResults() {
+      processedItems = [];
+      renderResults();
+    }
+
+    function downloadSingle(id) {
+      const item = processedItems.find(x => x.id === id);
+      if (item) saveAs(item.file, item.newFilename);
+    }
+
+    async function downloadAllAsZip() {
+      if (!processedItems.length) return;
+      const zip = new JSZip();
+      const usedNames = {};
+
+      processedItems.forEach(item => {
+        let name = item.newFilename;
+        if (usedNames[name]) {
+          usedNames[name]++;
+          const parts = name.split(".");
+          const ext = parts.pop();
+          name = `${parts.join(".")}_${usedNames[name]}.${ext}`;
+        } else {
+          usedNames[name] = 1;
+        }
+        zip.file(name, item.file);
+      });
+
+      const content = await zip.generateAsync({ type: "blob" });
+      saveAs(content, `學生課表_${new Date().toISOString().slice(0, 10)}.zip`);
+    }
+
+    function renderResults() {
+      const grid = document.getElementById("resultsGrid");
+      document.getElementById("downloadAllBtn").disabled = processedItems.length === 0;
+
+      if (!processedItems.length) {
+        grid.innerHTML = "";
+        return;
+      }
+
+      grid.innerHTML = processedItems.map(item => {
+        const isMatched = Boolean(item.matchedStudent);
+        return `
+          <div class="bg-white border ${isMatched ? 'border-slate-200' : 'border-amber-300'} rounded-xl overflow-hidden shadow-sm flex flex-col">
+            <div class="relative bg-slate-100 h-40 flex items-center justify-center overflow-hidden border-b border-slate-100">
+              <img src="${item.dataUrl}" class="w-full h-full object-contain" alt="preview" />
+              <span class="absolute top-2 left-2 px-2 py-0.5 text-xs font-semibold rounded-full ${isMatched ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'}">
+                ${isMatched ? `${item.matchedStudent.grade} 年級 · ${item.matchedStudent.name}` : '未比對到學生'}
+              </span>
+              <button onclick="removeItem('${item.id}')" class="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/50 hover:bg-black/70 text-white text-xs flex items-center justify-center">
+                &times;
+              </button>
+            </div>
+            <div class="p-3 space-y-2 flex-1 flex flex-col justify-between">
+              <div>
+                <p class="text-[11px] text-slate-400 truncate">原檔名：${item.originalName}</p>
+                <label class="block text-xs font-medium text-slate-600 mt-1.5">新檔名（可手動微調）：</label>
+                <input type="text" value="${item.newFilename}" oninput="updateItemFilename('${item.id}', this.value)"
+                  class="mt-1 w-full border border-slate-300 rounded-md px-2.5 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
+              </div>
+              <button onclick="downloadSingle('${item.id}')" class="w-full mt-2 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 font-medium text-sm rounded-lg transition">
+                下載此圖檔
+              </button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    // 學生名單 Modal 控制
+    function openRosterModal() {
+      document.getElementById("rosterModal").classList.remove("hidden");
+      renderRosterList();
+    }
+
+    function closeRosterModal() {
+      document.getElementById("rosterModal").classList.add("hidden");
+    }
+
+    function renderRosterList() {
+      const q = document.getElementById("rosterSearch").value.trim();
+      const filtered = studentRoster.filter(s => s.name.includes(q) || s.grade.includes(q));
+      const container = document.getElementById("rosterList");
+
+      container.innerHTML = filtered.map(s => {
+        const idx = studentRoster.indexOf(s);
+        return `
+          <div class="py-2 flex items-center justify-between">
+            <div>
+              <span class="inline-block w-8 text-center text-xs font-semibold bg-blue-100 text-blue-800 rounded mr-2">${s.grade}</span>
+              <span class="font-medium text-slate-800">${s.name}</span>
+            </div>
+            <button onclick="deleteStudent(${idx})" class="text-xs text-slate-400 hover:text-red-600">刪除</button>
+          </div>
+        `;
+      }).join("") || `<p class="text-center text-slate-400 py-4">找不到符合的學生</p>`;
+    }
+
+    function addStudent() {
+      const name = document.getElementById("newStudentName").value.trim();
+      const grade = document.getElementById("newStudentGrade").value.trim();
+      if (!name || !grade) return;
+      studentRoster.unshift({ name, grade });
+      saveRoster();
+      document.getElementById("newStudentName").value = "";
+      document.getElementById("newStudentGrade").value = "";
+      renderRosterList();
+    }
+
+    function deleteStudent(idx) {
+      studentRoster.splice(idx, 1);
+      saveRoster();
+      renderRosterList();
+    }
+
+    function resetDefaultRoster() {
+      studentRoster = [...DEFAULT_ROSTER];
+      saveRoster();
+      renderRosterList();
+    }
+
+    // 啟動初始化
+    loadRoster();
+  </script>
+</body>
+</html>
