@@ -206,6 +206,19 @@
     let processedItems = [];
     let tesseractWorker = null;
 
+    // 依年級（數值）與姓氏／姓名排序
+    function sortRoster() {
+      studentRoster.sort((a, b) => {
+        const gradeDiff = (Number(a.grade) || 999) - (Number(b.grade) || 999);
+        if (gradeDiff !== 0) return gradeDiff;
+        const surnameA = a.name.slice(0, 1);
+        const surnameB = b.name.slice(0, 1);
+        const surnameDiff = surnameA.localeCompare(surnameB, "zh-Hant");
+        if (surnameDiff !== 0) return surnameDiff;
+        return a.name.localeCompare(b.name, "zh-Hant");
+      });
+    }
+
     // 初始化名單
     function loadRoster() {
       const saved = localStorage.getItem("schedule_renamer_roster");
@@ -214,10 +227,12 @@
       } else {
         studentRoster = [...DEFAULT_ROSTER];
       }
+      sortRoster();
       document.getElementById("rosterCount").textContent = studentRoster.length;
     }
 
     function saveRoster() {
+      sortRoster();
       localStorage.setItem("schedule_renamer_roster", JSON.stringify(studentRoster));
       document.getElementById("rosterCount").textContent = studentRoster.length;
     }
@@ -563,7 +578,7 @@
 
     function renderRosterList() {
       const q = document.getElementById("rosterSearch").value.trim();
-      const filtered = studentRoster.filter(s => s.name.includes(q) || s.grade.includes(q));
+      const filtered = studentRoster.filter(s => s.name.includes(q) || String(s.grade).includes(q));
       const container = document.getElementById("rosterList");
 
       container.innerHTML = filtered.map(s => {
@@ -584,7 +599,7 @@
       const name = document.getElementById("newStudentName").value.trim();
       const grade = document.getElementById("newStudentGrade").value.trim();
       if (!name || !grade) return;
-      studentRoster.unshift({ name, grade });
+      studentRoster.push({ name, grade });
       saveRoster();
       document.getElementById("newStudentName").value = "";
       document.getElementById("newStudentGrade").value = "";
@@ -592,6 +607,7 @@
     }
 
     function deleteStudent(idx) {
+      if (idx < 0) return;
       studentRoster.splice(idx, 1);
       saveRoster();
       renderRosterList();
