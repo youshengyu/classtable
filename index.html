@@ -193,13 +193,22 @@
       { name: "黃聖翔", grade: "12" }
     ];
 
-    // 常見 OCR 易混字正規化對照
+    // 常見 OCR 易混字正規化對照（含罕用字與形近字）
     const OCR_CONFUSABLES = {
       "妤": "好", "籽": "好", "仔": "好",
       "暄": "萱", "瑄": "萱",
+      "烜": "煊", "桓": "煊", "垣": "煊", "煜": "煊", "煌": "煊", "旭": "煊",
       "昇": "升", "陞": "升",
       "翔": "羽", "暉": "輝",
-      "同": "周", "凋": "周"
+      "同": "周", "凋": "周", "週": "周",
+      "芮": "內", "丙": "內", "肉": "內",
+      "靚": "靜", "青": "靜",
+      "昀": "均", "勻": "均",
+      "劭": "召", "邵": "召",
+      "媞": "提", "是": "提",
+      "澐": "雲", "運": "雲",
+      "勛": "勳", "動": "勳",
+      "薇": "微"
     };
 
     let studentRoster = [];
@@ -219,7 +228,6 @@
       });
     }
 
-    // 初始化名單
     function loadRoster() {
       const saved = localStorage.getItem("schedule_renamer_roster");
       if (saved) {
@@ -287,7 +295,6 @@
       }
     });
 
-    // 初始化 Tesseract Worker
     async function getWorker() {
       if (!tesseractWorker) {
         showStatus("正在首次載入繁體中文 OCR 模型（約需數秒，之後會快很多）...", "載入中");
@@ -307,30 +314,45 @@
       document.getElementById("statusBar").classList.add("hidden");
     }
 
-    // 裁切並放大圖片右上角姓名區（灰階 + 高對比強化）
-    function createCroppedCanvas(img, cropTopRight) {
+    // 多種裁切策略：tight（精準右上角）、wide（較寬標題列）、full（全圖）
+    function createCroppedCanvas(img, mode = "tight") {
       const canvas = document.createElement("canvas");
       const ctx = canvas.getContext("2d");
 
-      if (cropTopRight) {
-        const sx = img.width * 0.70;
-        const sy = img.height * 0.10;
-        const sw = img.width * 0.30;
-        const sh = img.height * 0.18;
-        const scale = 3.0;
+      if (mode === "tight") {
+        const sx = img.width * 0.72;
+        const sy = img.height * 0.12;
+        const sw = img.width * 0.28;
+        const sh = img.height * 0.16;
+        const scale = 3.5;
 
         canvas.width = Math.max(1, Math.round(sw * scale));
         canvas.height = Math.max(1, Math.round(sh * scale));
-
         ctx.fillStyle = "#FFFFFF";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.filter = "grayscale(100%) contrast(180%)";
+        ctx.filter = "grayscale(100%) contrast(140%)";
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+        ctx.filter = "none";
+      } else if (mode === "wide") {
+        const sx = img.width * 0.50;
+        const sy = img.height * 0.05;
+        const sw = img.width * 0.50;
+        const sh = img.height * 0.25;
+        const scale = 2.5;
+
+        canvas.width = Math.max(1, Math.round(sw * scale));
+        canvas.height = Math.max(1, Math.round(sh * scale));
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.filter = "grayscale(100%) contrast(120%)";
         ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
         ctx.filter = "none";
       } else {
-        canvas.width = img.width;
-        canvas.height = img.height;
-        ctx.drawImage(img, 0, 0);
+        const maxSide = 2200;
+        const ratio = Math.min(1, maxSide / Math.max(img.width, img.height));
+        canvas.width = Math.max(1, Math.round(img.width * ratio));
+        canvas.height = Math.max(1, Math.round(img.height * ratio));
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       }
       return canvas;
     }
@@ -344,55 +366,67 @@
         .join("");
     }
 
-    function charOverlapScore(a, b) {
-      const setB = new Set(b.split(""));
-      let hit = 0;
-      for (const ch of a) {
-        if (setB.has(ch)) hit++;
+    function scoreStudentMatch(student, rawClean, normText, candidateNorm) {
+      const name = student.name;
+      const normName = normalizeText(name);
+
+      // 1. 精準全名
+      if (rawClean.includes(name)) return 1.0;
+      // 2. 易混字正規化後全名
+      if (normText.includes(normName)) return 0.96;
+
+      // 3. 姓氏 + 名（針對 3 字以上姓名）
+      if (name.length >= 3) {
+        const surname = name.slice(0, 1);
+        const normSurname = normalizeText(surname);
+        const given = name.slice(1);
+        const normGiven = normalizeText(given);
+
+        if (rawClean.includes(given) || normText.includes(normGiven)) return 0.88;
+        if ((rawClean.includes(surname) || normText.includes(normSurname)) &&
+            (rawClean.includes(name.slice(-1)) || normText.includes(normalizeText(name.slice(-1))))) {
+          return 0.84;
+        }
       }
-      return hit / Math.max(a.length, 1);
+
+      // 4. 候選片段字元重疊度（容錯罕用字）
+      const target = candidateNorm || normText;
+      const targetChars = new Set(target.split(""));
+      let hit = 0;
+      for (const ch of normName) {
+        if (targetChars.has(ch)) hit++;
+      }
+
+      const ratio = hit / Math.max(normName.length, 1);
+      if (name.length >= 3 && hit >= 2 && ratio >= 0.65) {
+        return ratio * 0.8;
+      }
+      if (name.length === 2 && hit === 2) {
+        return 0.82;
+      }
+      return 0;
     }
 
-    // 依據 OCR 文字比對學生名單（精準 -> 易混字 -> 後兩字 -> 相似度容錯）
     function matchStudent(text) {
       const rawClean = text.replace(/\s+/g, "");
       const normText = normalizeText(text);
+      const matchTag = text.match(/學生[:：]\s*([^\n\r]{1,5})/);
+      const candidateNorm = matchTag ? normalizeText(matchTag[1]) : "";
 
-      for (const s of studentRoster) {
-        if (rawClean.includes(s.name)) return s;
-      }
-
-      for (const s of studentRoster) {
-        if (normText.includes(normalizeText(s.name))) return s;
-      }
-
-      for (const s of studentRoster) {
-        if (s.name.length >= 3) {
-          const given = s.name.slice(1);
-          if (rawClean.includes(given) || normText.includes(normalizeText(given))) {
-            return s;
-          }
-        }
-      }
-
-      const matchTag = text.match(/學生[:：]\s*([^\n\r]{2,4})/);
-      const candidate = matchTag ? normalizeText(matchTag[1]) : normText;
-      let best = null;
+      let bestStudent = null;
       let bestScore = 0;
 
       for (const s of studentRoster) {
-        const normName = normalizeText(s.name);
-        const score = charOverlapScore(normName, candidate);
+        const score = scoreStudentMatch(s, rawClean, normText, candidateNorm);
         if (score > bestScore) {
           bestScore = score;
-          best = s;
+          bestStudent = s;
         }
       }
 
-      return bestScore >= 0.67 ? best : null;
+      return bestScore >= 0.52 ? bestStudent : null;
     }
 
-    // 產生新檔名
     function formatFilename(student, ext, originalName) {
       if (!student) return originalName;
       const mode = document.getElementById("namingFormat").value;
@@ -408,7 +442,17 @@
       return `${base}.${ext}`;
     }
 
-    // 處理上傳或貼上的檔案
+    async function recognizeStudentFromImage(worker, img, fastMode) {
+      const modes = fastMode ? ["tight", "wide", "full"] : ["full", "wide"];
+      for (const mode of modes) {
+        const canvas = createCroppedCanvas(img, mode);
+        const { data: { text } } = await worker.recognize(canvas);
+        const matched = matchStudent(text);
+        if (matched) return matched;
+      }
+      return null;
+    }
+
     async function handleFiles(fileList) {
       const files = Array.from(fileList).filter(f => f.type.startsWith("image/"));
       if (!files.length) return;
@@ -424,22 +468,7 @@
         const img = await loadImage(dataUrl);
         const ext = file.name.split(".").pop().toLowerCase() || "png";
 
-        let matched = null;
-        let ocrText = "";
-
-        if (fastMode) {
-          const cropCanvas = createCroppedCanvas(img, true);
-          const { data: { text } } = await worker.recognize(cropCanvas);
-          ocrText = text;
-          matched = matchStudent(text);
-        }
-
-        if (!matched) {
-          const fullCanvas = createCroppedCanvas(img, false);
-          const { data: { text } } = await worker.recognize(fullCanvas);
-          ocrText = text || ocrText;
-          matched = matchStudent(text);
-        }
+        const matched = await recognizeStudentFromImage(worker, img, fastMode);
 
         const item = {
           id: Date.now() + "_" + i + "_" + Math.random().toString(36).slice(2, 6),
@@ -448,8 +477,7 @@
           ext,
           originalName: file.name,
           matchedStudent: matched,
-          newFilename: formatFilename(matched, ext, file.name),
-          ocrPreview: ocrText.replace(/\s+/g, " ").trim().slice(0, 60)
+          newFilename: formatFilename(matched, ext, file.name)
         };
 
         processedItems.unshift(item);
@@ -489,6 +517,19 @@
     function updateItemFilename(id, val) {
       const item = processedItems.find(x => x.id === id);
       if (item) item.newFilename = val;
+    }
+
+    async function reRecognizeItem(id) {
+      const item = processedItems.find(x => x.id === id);
+      if (!item) return;
+      const worker = await getWorker();
+      showStatus(`正在重新深度辨識：${item.originalName}`, "處理中");
+      const img = await loadImage(item.dataUrl);
+      const matched = await recognizeStudentFromImage(worker, img, true);
+      item.matchedStudent = matched;
+      item.newFilename = formatFilename(matched, item.ext, item.originalName);
+      renderResults();
+      hideStatus();
     }
 
     function removeItem(id) {
@@ -557,9 +598,12 @@
                 <input type="text" value="${item.newFilename}" oninput="updateItemFilename('${item.id}', this.value)"
                   class="mt-1 w-full border border-slate-300 rounded-md px-2.5 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
               </div>
-              <button onclick="downloadSingle('${item.id}')" class="w-full mt-2 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 font-medium text-sm rounded-lg transition">
-                下載此圖檔
-              </button>
+              <div class="flex gap-2 mt-2">
+                ${!isMatched ? `<button onclick="reRecognizeItem('${item.id}')" class="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 font-medium text-xs rounded-lg transition">重試辨識</button>` : ''}
+                <button onclick="downloadSingle('${item.id}')" class="flex-1 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 font-medium text-sm rounded-lg transition">
+                  下載此圖檔
+                </button>
+              </div>
             </div>
           </div>
         `;
